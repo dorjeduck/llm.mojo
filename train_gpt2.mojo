@@ -342,9 +342,9 @@ def matmul_forward(
     # then we can tile the inner loop, and reuse the loaded weight LOOP_UNROLL many times
     # pragma omp parallel for
 
-    # width of the partial sums. 8 is faster than SIMD_WIDTH (16 on Apple silicon):
-    # LOOP_UNROLL 16-wide sums alone would take all 32 vector registers
-    comptime SUM_WIDTH = 8
+    # width of the partial sums: one vector register each (4 floats on Apple silicon,
+    # 8 with AVX2, 16 with AVX-512), so the LOOP_UNROLL sums fit in the registers
+    comptime SUM_WIDTH = simd_width_of[dtype]()
 
     def _calc(obt_tile: Int) {imm}:
         var obt = obt_tile * LOOP_UNROLL
