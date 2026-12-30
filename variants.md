@@ -26,8 +26,8 @@ init), averaged over the steady-state steps.
 
 | Variant                    | Average Training Loop Time | Throughput      | Speedup |
 |----------------------------|----------------------------|-----------------|---------|
-| train_gpt2.mojo (baseline) | 1716 ms                    | 149 tok/s       | 1.00x   |
-| V1 — forward only          | 1223 ms                    | 210 tok/s       | 1.41x   |
-| V2 — forward + backward    | 232 ms                     | 1109 tok/s      | 7.44x   |
+| train_gpt2.mojo (baseline) | 1434 ms                    | 178 tok/s       | 1.00x   |
+| V1 — forward only          | 1051 ms                    | 243 tok/s       | 1.37x   |
+| V2 — forward + backward    | 224 ms                     | 1141 tok/s      | 6.41x   |
 
 !['Average Throughput'](imgs/variants_chart.png)

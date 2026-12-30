@@ -1,6 +1,10 @@
 # Changelog
 
 - 2026.12.30
+  - Port updated to the current llm.c ([train_gpt2.c @ 16c990f](https://github.com/karpathy/llm.c/blob/16c990f/train_gpt2.c)): register-tiled `matmul_forward` (SIMD, 16-wide) with a naive fallback, the new DataLoader (token files with a header and uint16 tokens, training batches shuffled with mt19937 as in llm.c), the EOT token read from the tokenizer file, llm.c's `dev/data/` scripts in place of `prepro_*.py`, and the current `train_gpt2.py`. Validation now averages 5 batches and generation runs the full (B,T) forward pass, as in llm.c
+  - `matmul_forward` and the input gradient of `matmul_backward` are split over B×T instead of B, as in llm.c
+  - Fixed a data race in `layernorm_backward` and `encoder_backward`: they ran in parallel over B while every b accumulates into the same weight gradients
+  - Fixed the logits check in `test_gpt2.mojo`, which ignored the padded vocab size
   - Update to Mojo 1.3.0 (`max` 26.8.0; `@parameter` closures → `{imm}` capture lists, `parallelize[f](n)` → `parallelize(f, n)`, `InlineArray` → `Array`, `file.close()` → `file^.close()`, `MIN_FINITE` → `min_finite`; in the variants `layout.tile_layout` → `layout.layout`, `ImmutAnyOrigin` → `ImmAnyOrigin`)
 - 2026.08.13
   - Update to Mojo 1.0.0 (`max` 26.5.0 added as a dependency for `parallelize`, `UnsafePointer` → `Pointer`, `unsafe_` prefixes on load/store/offset/alloc/free/memcpy/memset_zero/bitcast, `p[i]` → `p[unsafe_offset=i]`, `__del__` → `__deinit__`)

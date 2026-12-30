@@ -91,6 +91,7 @@ def main() raises:
 
     var C: Int = model.config.channels
     var V: Int = model.config.vocab_size
+    var Vp: Int = model.config.padded_vocab_size
     var maxT: Int = model.config.max_seq_len
     var L: Int = model.config.num_layers
 
@@ -175,14 +176,18 @@ def main() raises:
 
             var logits_ok: Bool = True
 
-            for i in range(B * T * V):
-                if i < 3:
-                    print(expected_logits[unsafe_offset=i], acts.logits[unsafe_offset=i])
+            for bt in range(B * T):
+                for v in range(V):  # note we only loop to V (ignoring padding)
+                    var i = bt * Vp + v  # linearized index, using Vp
+                    if i < 3:
+                        print(expected_logits[unsafe_offset=i], acts.logits[unsafe_offset=i])
 
-                if abs(expected_logits[unsafe_offset=i] - acts.logits[unsafe_offset=i]) >= 1e-2:
-                    print("MISMATCH AT INDEX " + String(i) + ":")
-                    print(expected_logits[unsafe_offset=i], acts.logits[unsafe_offset=i])
-                    logits_ok = False
+                    if abs(expected_logits[unsafe_offset=bt * V + v] - acts.logits[unsafe_offset=i]) >= 1e-2:
+                        print("MISMATCH AT INDEX " + String(bt) + "," + String(v) + ":")
+                        print(expected_logits[unsafe_offset=bt * V + v], acts.logits[unsafe_offset=i])
+                        logits_ok = False
+                        break
+                if not logits_ok:
                     break
 
             if not logits_ok:

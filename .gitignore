@@ -1,4 +1,6 @@
-data/
+/data/
+dev/data/tinyshakespeare/
+dev/data/tinystories/
 *.bin
 # pixi environments
 .pixi

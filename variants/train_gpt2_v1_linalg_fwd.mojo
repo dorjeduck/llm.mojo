@@ -8,7 +8,7 @@ from std.memory import (
     unsafe_memcpy,
 )
 from std.memory.alloc import unsafe_alloc
-from std.os.path import getsize
+from std.os.path import exists, getsize
 from std.sys import CompilationTarget
 from std.sys.info import simd_width_of, size_of
 from std.time import perf_counter_ns
@@ -29,6 +29,7 @@ comptime dtype_int = DType.int32  # must be int32 for now
 
 comptime SIZEOF_FLOAT = size_of[dtype]()
 comptime SIZEOF_INT = size_of[dtype_int]()
+comptime SIZEOF_UINT16 = size_of[DType.uint16]()
 
 comptime SIMD_WIDTH = get_simd_width()
 
@@ -43,8 +44,6 @@ comptime FloatPtr = Pointer[Scalar[dtype], MutUntrackedOrigin]
 comptime IntPtr = Pointer[Scalar[dtype_int], MutUntrackedOrigin]
 
 comptime M_PI: FLOAT = 3.141592653589793115997963468544185161590576171875
-
-comptime GPT2_EOT = 50256
 
 comptime NUM_PARALLELIZE = 8
 comptime UNROLL_FACTOR = 4
@@ -109,7 +108,9 @@ def encoder_backward(
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize(_calc, B)
+    # serial over b: every b accumulates into the same dwte and dwpe
+    for b in range(B):
+        _calc(b)
 
 
 def layernorm_forward(
@@ -243,7 +244,9 @@ def layernorm_backward(
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op2)
 
-    parallelize(_calc, B)
+    # serial over b: every b accumulates into the same dweight and dbias
+    for b in range(B):
+        _calc(b)
 
 
 def matmul_forward(
@@ -321,26 +324,27 @@ def matmul_backward(
     # backward into inp first, parallelize over B,T
     # pragma omp parallel for collapse(2)
 
-    def _calc(b: Int) {imm}:
-        for t in range(T):
-            var dout_bt: FloatPtr = (
-                dout.unsafe_offset(b * T * OC).unsafe_offset(t * OC)
-            )
-            var dinp_bt: FloatPtr = dinp.unsafe_offset(b * T * C).unsafe_offset(t * C)
-            for o in range(OC):
-                var wrow: FloatPtr = weight.unsafe_offset(o * C)
-                var d: FLOAT = dout_bt[unsafe_offset=o]
+    def _calc(bt: Int) {imm}:
+        var b = bt // T
+        var t = bt % T
+        var dout_bt: FloatPtr = (
+            dout.unsafe_offset(b * T * OC).unsafe_offset(t * OC)
+        )
+        var dinp_bt: FloatPtr = dinp.unsafe_offset(b * T * C).unsafe_offset(t * C)
+        for o in range(OC):
+            var wrow: FloatPtr = weight.unsafe_offset(o * C)
+            var d: FLOAT = dout_bt[unsafe_offset=o]
 
-                def _op[width: Int](iv: Int) {dinp_bt, wrow, d}:
-                    dinp_bt.unsafe_store(
-                        iv,
-                        dinp_bt.unsafe_load[width=width](iv)
-                        + wrow.unsafe_load[width=width](iv) * d,
-                    )  # scale and shift it
+            def _op[width: Int](iv: Int) {dinp_bt, wrow, d}:
+                dinp_bt.unsafe_store(
+                    iv,
+                    dinp_bt.unsafe_load[width=width](iv)
+                    + wrow.unsafe_load[width=width](iv) * d,
+                )  # scale and shift it
 
-                vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
+            vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize(_calc, B)
+    parallelize(_calc, B * T)
     # backward into weight/bias, parallelize over output channels OC
     # pragma omp parallel for
 
@@ -1683,71 +1687,299 @@ struct GPT2:
 # if we are TESTING (see test_gpt2.c), we'll skip the maiN:Int32 below
 
 # ----------------------------------------------------------------------------
-# data loader lite
-# returns random batches of data from a file of integers
+# Mersenne Twister, numerically identical to torch (llm.c's llmc/rand.h)
+
+comptime MERSENNE_STATE_M = 397
+comptime MERSENNE_STATE_N = 624
+
+comptime LMASK: UInt32 = 0x7FFFFFFF
+comptime UMASK: UInt32 = 0x80000000
 
 
-struct DataLoader[B: Int, T: Int]:
-    # hyperparameters
+struct mt19937_state(Movable):
+    var left_: Int
+    var next_: Int
+    var state_: List[UInt32]
+    var MATRIX_A: Array[UInt32, 2]
 
-    # input handling and its state
-    var filename: String
+    def __init__(out self):
+        self.left_ = 0
+        self.next_ = 0
+        self.state_ = List[UInt32](length=MERSENNE_STATE_N, fill=0)
+        self.MATRIX_A = Array[UInt32, 2](fill=0)
+
+
+def manual_seed(mut state: mt19937_state, seed: UInt32):
+    state.MATRIX_A[0] = 0x0
+    state.MATRIX_A[1] = 0x9908B0DF
+    state.state_[0] = seed & 0xFFFFFFFF
+    for j in range(1, MERSENNE_STATE_N):
+        state.state_[j] = 1812433253 * (
+            state.state_[j - 1] ^ (state.state_[j - 1] >> 30)
+        ) + UInt32(j)
+        state.state_[j] &= 0xFFFFFFFF
+    state.left_ = 1
+    state.next_ = 0
+
+
+def next_state(mut state: mt19937_state):
+    state.left_ = MERSENNE_STATE_N
+    state.next_ = 0
+    var y: UInt32
+    var j = 0
+    while j < MERSENNE_STATE_N - MERSENNE_STATE_M:
+        y = (state.state_[j] & UMASK) | (state.state_[j + 1] & LMASK)
+        state.state_[j] = (
+            state.state_[j + MERSENNE_STATE_M]
+            ^ (y >> 1)
+            ^ state.MATRIX_A[Int(y & 0x1)]
+        )
+        j += 1
+    while j < MERSENNE_STATE_N - 1:
+        y = (state.state_[j] & UMASK) | (state.state_[j + 1] & LMASK)
+        state.state_[j] = (
+            state.state_[j + (MERSENNE_STATE_M - MERSENNE_STATE_N)]
+            ^ (y >> 1)
+            ^ state.MATRIX_A[Int(y & 0x1)]
+        )
+        j += 1
+    y = (state.state_[MERSENNE_STATE_N - 1] & UMASK) | (state.state_[0] & LMASK)
+    state.state_[MERSENNE_STATE_N - 1] = (
+        state.state_[MERSENNE_STATE_M - 1] ^ (y >> 1) ^ state.MATRIX_A[Int(y & 0x1)]
+    )
+
+
+def randint32(mut state: mt19937_state) -> UInt32:
+    if state.MATRIX_A[0] != 0 or state.MATRIX_A[1] != 0x9908B0DF:
+        manual_seed(state, 5489)  # auto-initialize
+    state.left_ -= 1
+    if state.left_ <= 0:
+        next_state(state)
+    var y = state.state_[state.next_]
+    state.next_ += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9D2C5680
+    y ^= (y << 15) & 0xEFC60000
+    y ^= y >> 18
+    return y
+
+
+def init_identity_permutation(mut data: List[Int], numel: Int):
+    for i in range(numel):
+        data[i] = i
+
+
+def random_permutation(mut data: List[Int], numel: Int, mut state: mt19937_state):
+    for i in range(numel - 1, 0, -1):
+        # pick an index j in [0, i] with equal probability
+        var j = Int(randint32(state) % UInt32(i + 1))
+        # swap i <-> j
+        var tmp = data[i]
+        data[i] = data[j]
+        data[j] = tmp
+
+
+# ----------------------------------------------------------------------------
+# Distributed Data Loader (llm.c's llmc/dataloader.h)
+# reads and serves data shards. llm.c globs a filename pattern for the shards;
+# this port takes the pattern as a literal file path, i.e. a single shard
+
+comptime HEADER_SIZE = 256
+
+
+struct DataLoader:
+    # variables related to distributed training
+    # each process/worker has to access different parts of the data
+    var process_rank: Int
+    var num_processes: Int
+    # batch and token information
+    var B: Int
+    var T: Int
+    var num_tokens: Int  # total number of tokens
+    var shard_num_samples: Int  # total number of samples in the current shard per process
+    # shards and current position
+    var shard_filenames: List[String]  # all shards we want to iterate
+    var current_shard_idx: Int  # the current shard we are reading from
+    var current_sample_idx: Int  # the current sample we are reading from
+    # file handle
     var tokens_file: FileHandle
-    var file_size: Int
-    var current_position: Int
-    # output memory
-    var batch: Array[Scalar[dtype_int], Self.B * Self.T + 1]
-    var inputs: IntPtr
-    var targets: IntPtr
-    # convenience variables
-    var num_batches: Int
+    # data buffers
+    var buffer: Pointer[Scalar[DType.uint16], MutUntrackedOrigin]  # we read data from file into this buffer
+    var inputs: IntPtr  # input tokens into transformer
+    var targets: IntPtr  # target tokens for the transformer
+    # random shuffle related variables
+    var shuffle_rng: mt19937_state
+    var should_shuffle: Bool
+    var shard_indices: List[Int]
+    var intra_shard_indices: List[Int]
+    # sizes in bytes
+    var total_batch_size_bytes: Int  # total across all processes
+    var local_batch_offset_bytes: Int  # inner-sample offset for this process
+    var header_bytes: Int  # header size in bytes
+    var file_size_bytes: Int
 
-    def __init__(out self, filename: String) raises:
-        self.filename = filename
+    def __init__(
+        out self,
+        filename_pattern: String,
+        B: Int,
+        T: Int,
+        process_rank: Int,
+        num_processes: Int,
+        should_shuffle: Bool,
+    ) raises:
+        self.process_rank = process_rank
+        self.num_processes = num_processes
+        self.B = B
+        self.T = T
+        self.should_shuffle = should_shuffle
+        self.header_bytes = HEADER_SIZE * SIZEOF_INT
+        self.total_batch_size_bytes = (num_processes * (B * T)) * SIZEOF_UINT16
+        self.local_batch_offset_bytes = process_rank * B * T * SIZEOF_UINT16
+
+        # the list of data shards: the pattern itself (llm.c: glob of the pattern)
+        if not exists(filename_pattern):
+            raise Error(t"Error: failed to glob pattern: {filename_pattern}")
+        self.shard_filenames = [filename_pattern]
+
+        self.shuffle_rng = mt19937_state()
+        self.shard_indices = List[Int]()
+        self.intra_shard_indices = List[Int]()  # allocated per shard, allowing different shard sizes
+        if should_shuffle:
+            manual_seed(self.shuffle_rng, UInt32(42 + process_rank))
+            self.shard_indices = List[Int](length=len(self.shard_filenames), fill=0)
+            init_identity_permutation(self.shard_indices, len(self.shard_filenames))
+
+        # allocate all the space we'll need
+        self.buffer = unsafe_alloc[Scalar[DType.uint16]](B * T + 1)
+        self.inputs = unsafe_alloc[Scalar[dtype_int]](B * T)
+        self.targets = unsafe_alloc[Scalar[dtype_int]](B * T)
+
+        # set by load_shard_ and reset below
+        self.tokens_file = open(filename_pattern, "r")
+        self.num_tokens = 0
+        self.shard_num_samples = 0
+        self.current_shard_idx = 0
+        self.current_sample_idx = 0
+        self.file_size_bytes = 0
+
+        # inspect and validate all shards so we don't get any runtime errors later
+        var ntok_total = 0
+        for shard_index in range(len(self.shard_filenames)):
+            var shard_ntok = self.load_shard_(shard_index)
+            # we need at least one batch/shard, the way things are written right now.
+            if shard_ntok < num_processes * B * T + 1:
+                raise Error("Error: shard is smaller than one batch")
+            ntok_total += shard_ntok
+        self.num_tokens = ntok_total
+
+        # reset the loader, to initialize it
+        self.reset()
+
+    def load_shard_(mut self, shard_index: Int) raises -> Int:
+        var index = shard_index
+        if self.should_shuffle:
+            index = self.shard_indices[shard_index]
+        var filename = self.shard_filenames[index]
+        # open the input file for reading. also only a single file can be opened at a time
         self.tokens_file = open(filename, "r")
-
-        # determine the file size
-        self.file_size = getsize(filename)
-
-        if self.file_size < (Self.B * Self.T + 1) * SIZEOF_INT:
+        # validate the header
+        var header = Array[Int32, HEADER_SIZE](fill=0)
+        _ = self.tokens_file.read(header)
+        if header[0] != 20240520:
             raise Error(
-                "Error: file size is too small for the batch size and"
-                " sequence length"
+                "Bad magic in the data file\n"
+                "---> HINT: Are you passing in a correct file?\n"
+                "---> HINT: The data encoding may have changed, re-run data"
+                " prepro or refer again to README."
+            )
+        if header[1] != 1:
+            raise Error("Bad version in data file")
+        var ntok = Int(header[2])  # number of tokens in the file
+        if ntok <= 0:
+            raise Error("Error: no tokens in the data file")
+        # determine the file size and make sure it is consistent with the number of tokens
+        self.file_size_bytes = getsize(filename)
+        var expected_file_size = HEADER_SIZE * SIZEOF_INT + ntok * SIZEOF_UINT16
+        if self.file_size_bytes != expected_file_size:
+            raise Error("Error: file size is not as expected")
+        # -1 uint16_t due to us taking B*T+1 tokens but moving by B*T tokens
+        self.shard_num_samples = (
+            ntok * SIZEOF_UINT16 - SIZEOF_UINT16
+        ) // self.total_batch_size_bytes
+        return ntok
+
+    def prepare_intra_shard_indices_(mut self):
+        # shuffle the examples inside the shards
+        self.intra_shard_indices = List[Int](length=self.shard_num_samples, fill=0)
+        init_identity_permutation(self.intra_shard_indices, self.shard_num_samples)
+        random_permutation(
+            self.intra_shard_indices, self.shard_num_samples, self.shuffle_rng
+        )
+
+    def reset(mut self) raises:
+        self.current_shard_idx = 0
+        self.current_sample_idx = 0
+
+        if self.should_shuffle:  # shuffle the shards
+            random_permutation(
+                self.shard_indices, len(self.shard_filenames), self.shuffle_rng
             )
 
-        self.current_position = 0  # start at the beginning
+        _ = self.load_shard_(self.current_shard_idx)
 
-        # allocate space for B*T + 1 integers to store the inputs and targets
-        self.batch = Array[Scalar[dtype_int], Self.B * Self.T + 1](fill=0)
-        self.inputs = self.batch.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        self.targets = (
-            self.inputs.unsafe_offset(1)
-        )  # targets are shifted by one
-        self.num_batches = self.file_size // (Self.B * Self.T * SIZEOF_INT)
+        if self.should_shuffle:
+            self.prepare_intra_shard_indices_()
 
-    def reset(mut self):
-        self.current_position = 0
+    def advance_(mut self) raises:
+        if self.current_shard_idx == len(self.shard_filenames) - 1:
+            # if we are at the last shard, we reset the loader and start a new epoch
+            self.reset()
+            return
+
+        # advance the loader by loading the next data shard and resetting the position
+        self.current_shard_idx = (self.current_shard_idx + 1) % len(
+            self.shard_filenames
+        )
+        self.current_sample_idx = 0
+        _ = self.load_shard_(self.current_shard_idx)
+
+        if self.should_shuffle:
+            self.prepare_intra_shard_indices_()
+
+    def load_batch(mut self) raises:
+        var idx = self.current_sample_idx
+        if self.should_shuffle:
+            idx = self.intra_shard_indices[self.current_sample_idx]
+        var global_batch_offset_bytes = idx * self.total_batch_size_bytes
+        var current_offset = (
+            self.header_bytes
+            + global_batch_offset_bytes
+            + self.local_batch_offset_bytes
+        )
+
+        # read B*T+1 uint16_t tokens from the file into buffer
+        _ = self.tokens_file.seek(current_offset)
+        read_to_dtype_pointer[DType.uint16](
+            self.buffer, self.tokens_file, self.B * self.T + 1
+        )
+        # decode the buffer into inputs and targets (cast to int)
+        for i in range(self.B * self.T):
+            self.inputs[unsafe_offset=i] = self.buffer[unsafe_offset=i].cast[dtype_int]()
+            self.targets[unsafe_offset=i] = self.buffer[unsafe_offset=i + 1].cast[
+                dtype_int
+            ]()
 
     def next_batch(mut self) raises:
-        # if we are at the end of the file, loop back to the beginning
-        if (
-            self.current_position + ((Self.B * Self.T + 1) * SIZEOF_INT)
-            > self.file_size
-        ):
-            self.current_position = 0
+        # if the next batch would go past the end of the file, advance the loader
+        if self.current_sample_idx >= self.shard_num_samples:
+            self.advance_()
+        self.load_batch()
+        self.current_sample_idx += 1
 
-        # read the B*T+1 integers from the file into batch
-        _ = self.tokens_file.seek(Int(self.current_position))
-
-        read_to_buf(self.batch, self.tokens_file)
-
-        # advance the current position by B*T integers
-        self.current_position += Self.B * Self.T * SIZEOF_INT
-
-    # no explicit free needed: the FileHandle closes itself on destruction
-    # and the batch Array lives inline in the struct
+    def __deinit__(deinit self):
+        self.buffer.unsafe_free()
+        self.inputs.unsafe_free()
+        self.targets.unsafe_free()
 
 
 # ----------------------------------------------------------------------------
@@ -1787,11 +2019,13 @@ struct Tokenizer:
     var vocab_size: Int
     var token_table: List[String]
     var init_ok: Int
+    var eot_token: Int  # <|endoftext|> token id
 
     def __init__(out self, filename: String) raises:
         self.vocab_size = 0
         self.token_table = List[String]()
         self.init_ok = 0
+        self.eot_token = 0
 
         var file: FileHandle
 
@@ -1812,10 +2046,20 @@ struct Tokenizer:
 
         if header[0] != 20240328:
             raise Error(t"Bad magic tokenizer file {header[0]}")
-        if header[1] != 2:
-            raise Error(t"Bad version in tokenizer file {header[1]}")
-
+        var version = Int(header[1])
         self.vocab_size = Int(header[2])
+        if version == 1:
+            # version 1 didn't include the EOT token id
+            # so we assume it is 50256, the EOT in GPT-2
+            if self.vocab_size != 50257:  # let's be defensive here
+                raise Error(t"Bad vocab size in tokenizer file {self.vocab_size}")
+            self.eot_token = 50256
+        elif version == 2:
+            self.eot_token = Int(header[3])
+        else:
+            raise Error(
+                t"Tokenizer model file {filename} has bad version: {version}"
+            )
 
         for _ in range(self.vocab_size):
             var length = Int(file.read_bytes(1)[0])
@@ -1835,6 +2079,7 @@ struct Tokenizer:
         if token_id >= 0 and token_id < self.vocab_size:
             return self.token_table[token_id]
         else:
+            print(t"invalid token id {token_id}!")
             return ""
 
     def safe_printf(self, s: String):
@@ -1891,29 +2136,24 @@ def main() raises:
     var model = GPT2("gpt2_124M.bin")
 
     # build the DataLoaders from tokens files. for now use tiny_shakespeare if available, else tiny_stories
-    var tiny_stories_train: String = "./data/TinyStories_train.bin"
-    var tiny_stories_val: String = "./data/TinyStories_val.bin"
-    var tiny_shakespeare_train: String = "./data/tiny_shakespeare_train.bin"
-    var tiny_shakespeare_val: String = "./data/tiny_shakespeare_val.bin"
-
-    var train_tokens: String = tiny_shakespeare_train
-    var val_tokens: String = tiny_shakespeare_val
-
-    try:
-        var file = open(tiny_shakespeare_train, "r")
-        file^.close()
-    except:
-        # both in one go ...
-        train_tokens = tiny_stories_train
-        val_tokens = tiny_stories_val
+    var tiny_stories_train: String = "dev/data/tinystories/TinyStories_train.bin"
+    var tiny_stories_val: String = "dev/data/tinystories/TinyStories_val.bin"
+    var tiny_shakespeare_train: String = "dev/data/tinyshakespeare/tiny_shakespeare_train.bin"
+    var tiny_shakespeare_val: String = "dev/data/tinyshakespeare/tiny_shakespeare_val.bin"
+    var train_tokens: String = (
+        tiny_shakespeare_train if exists(tiny_shakespeare_train) else tiny_stories_train
+    )
+    var val_tokens: String = (
+        tiny_shakespeare_val if exists(tiny_shakespeare_val) else tiny_stories_val
+    )
 
     comptime B: Int = 4
     comptime T: Int = 64
-    var train_loader = DataLoader[B, T](train_tokens)
-    print("train dataset num_batches:", train_loader.num_batches)
-    var val_loader = DataLoader[B, T](val_tokens)
-    print("val dataset num_batches:", val_loader.num_batches)
-    var val_num_batches: Int = 10
+    var train_loader = DataLoader(train_tokens, B, T, 0, 1, True)
+    var val_loader = DataLoader(val_tokens, B, T, 0, 1, False)
+    print("train dataset num_batches:", train_loader.num_tokens // (B * T))
+    print("val dataset num_batches:", val_loader.num_tokens // (B * T))
+    var val_num_batches: Int = 5
 
     # build the Tokenizer
     var tokenizer = Tokenizer("gpt2_tokenizer.bin")
@@ -1921,7 +2161,7 @@ def main() raises:
     # some memory for generating samples from the model
     var rng_state: UInt64 = 1337
     var gen_max_length: Int = 64
-    var gen_tokens = unsafe_alloc[Scalar[dtype_int]](gen_max_length)
+    var gen_tokens = unsafe_alloc[Scalar[dtype_int]](B * T)
 
     # train
 
@@ -1942,17 +2182,21 @@ def main() raises:
 
         # once in a while do model inference to prgenerated INT32 text
         if step > 0 and step % 20 == 0:
-            gen_tokens[
-                unsafe_offset=0
-            ] = GPT2_EOT  # the GPT-2 EOT token kicks off the generation
-
+            # fill up gen_tokens with the EOT token, which kicks off the generation
+            for i in range(B * T):
+                gen_tokens[unsafe_offset=i] = INT(tokenizer.eot_token)
+            # now sample from the model autoregressively
             print("generating:\n---")
             for t in range(1, gen_max_length):
-                # note that inference is wasteful here because
-                # for each t, we re-compute all activations between 0 and t
-                # leaving this alone because you want separate code for inference anyway
-                # the inference here is just for sanity checking purposes
-                model.forward(gen_tokens, None, 1, t)
+                # note that inference is very wasteful here because for each token
+                # we re-calculate the forward pass for all of (B,T) positions from scratch
+                # but the inference here is just for sanity checking anyway
+                # and we can maybe optimize a bit more later, with careful tests
+                model.forward(gen_tokens, None, B, T)
+                # furthermore, below we're only using b=0 (i.e. the first row) of all B rows
+                # we're in principle running B "inference streams" in parallel here
+                # but only using position 0
+                # get the Vp-dimensional vector probs[0, t-1, :]
                 var probs = model.acts.value().probs.unsafe_offset(
                     (t - 1) * model.config.padded_vocab_size
                 )

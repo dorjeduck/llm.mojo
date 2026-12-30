@@ -15,8 +15,8 @@ The testing process involves loading the `gpt2_124M_debug_state.bin` file and ru
 
 ### Outcomes
 
-When running the test, the losses align with the PyTorch results within the specified accuracy range. However, some logits and parameter tensors display discrepancies. These discrepancies stem from changes in the order of operations caused by the implemented vectorization. Given the non-associative nature of floating-point arithmetic, such changes can lead to variations in outcomes. For more details on why floating-point arithmetic can lead to such discrepancies, see [Floating-point arithmetic](https://en.wikipedia.org/wiki/Floating-point_arithmetic) on Wikipedia.
+When running the test, the logits, the loss and the 10 training losses match the PyTorch results within the specified accuracy range. The parameter gradients do not: all 16 gradient tensors exceed the tolerance. Karpathy's `test_gpt2.c` fails the same way on the same `gpt2_124M_debug_state.bin`, with nearly identical differences, so the mismatch points to the reference gradients in that file rather than to the Mojo port.
 
 ### Conclusion
 
-Discrepancies in the logits and parameter tensors are noted; however, they do not reflect a decrease in quality. The primary indicator of model performance, the training losses, aligns closely with the PyTorch benchmarks. This consistent alignment verifies the reliability and precision of the Mojo implementation, affirming its functional equivalence with the original C version.
+The gradient discrepancies are noted; since the C version shows the same ones, they do not reflect a decrease in quality. The primary indicator of model performance, the training losses, aligns closely with the PyTorch benchmarks. This consistent alignment verifies the reliability and precision of the Mojo implementation, affirming its functional equivalence with the original C version.

@@ -5,7 +5,7 @@ This project is a port of Andrej Karpathy's [llm.c](https://github.com/karpathy/
 **Notes:**
 
 - llm.mojo requires **Mojo 1.3** (pinned to Mojo 1.3.0 and `max` 26.8.0 in `pixi.toml`).
-- llm.mojo is a port of an earlier (2024) version of llm.c ([train_gpt2.c @ 2d43e5b](https://github.com/karpathy/llm.c/blob/2d43e5b/train_gpt2.c)), not the current upstream. llm.c has since optimized its CPU matmul (register tiling in `matmul_forward`).
+- llm.mojo is a port of the current version of llm.c ([train_gpt2.c @ 16c990f](https://github.com/karpathy/llm.c/blob/16c990f/train_gpt2.c)).
 
 ## Prerequisite
 
@@ -15,7 +15,7 @@ Before using llm.mojo for the first time, please run the following preparatory c
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python prepro_tinyshakespeare.py  
+python dev/data/tinyshakespeare.py  
 python train_gpt2.py
 ```
 
@@ -53,9 +53,9 @@ Basic benchmark results: (M2 MacBook Pro)
 
 | Implementation             | Average Training Loop Time | Throughput |
 |----------------------------|----------------------------|------------|
-| train_gpt2.mojo            | 1704 ms                    | 150 tok/s  |
-| train_gpt2.c (with OpenMP) | 1987 ms                    | 128 tok/s  |
-| train_gpt2.c (no OpenMP)   | 7405 ms                    | 34 tok/s   |
+| train_gpt2.mojo            | 1430 ms                    | 179 tok/s  |
+| train_gpt2.c (with OpenMP) | 1678 ms                    | 152 tok/s  |
+| train_gpt2.c (no OpenMP)   | 6351 ms                    | 40 tok/s   |
 
 !['Average Throughput'](imgs/karpathy_chart.png)
 

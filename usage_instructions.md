@@ -15,7 +15,7 @@ pip install -r requirements.txt
 Use the [tinyshakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt) dataset for a quick setup. This dataset is the fastest to download and tokenize. Run the following command to download and prepare the dataset:
 
 ```bash
-python prepro_tinyshakespeare.py
+python dev/data/tinyshakespeare.py
 ```
 
 (all Python scripts in this repo are from Andrej Karpathy's [llm.c](https://github.com/karpathy/llm.c) repository.)
@@ -23,7 +23,7 @@ python prepro_tinyshakespeare.py
 Alternatively, download and tokenize the larger [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories) dataset with the following command:
 
 ```bash
-python prepro_tinystories.py
+python dev/data/tinystories.py
 ```
 
 ### Step 3: Download the weights
