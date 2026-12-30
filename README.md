@@ -53,9 +53,9 @@ Basic benchmark results: (M2 MacBook Pro)
 
 | Implementation             | Average Training Loop Time | Throughput |
 |----------------------------|----------------------------|------------|
-| train_gpt2.mojo            | 1430 ms                    | 179 tok/s  |
-| train_gpt2.c (with OpenMP) | 1678 ms                    | 152 tok/s  |
-| train_gpt2.c (no OpenMP)   | 6351 ms                    | 40 tok/s   |
+| train_gpt2.mojo            | 1255 ms                    | 204 tok/s  |
+| train_gpt2.c (with OpenMP) | 1684 ms                    | 152 tok/s  |
+| train_gpt2.c (no OpenMP)   | 6372 ms                    | 40 tok/s   |
 
 !['Average Throughput'](imgs/karpathy_chart.png)
 

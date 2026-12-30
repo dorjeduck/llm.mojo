@@ -342,24 +342,29 @@ def matmul_forward(
     # then we can tile the inner loop, and reuse the loaded weight LOOP_UNROLL many times
     # pragma omp parallel for
 
+    # width of the partial sums. 8 is faster than SIMD_WIDTH (16 on Apple silicon):
+    # LOOP_UNROLL 16-wide sums alone would take all 32 vector registers
+    comptime SUM_WIDTH = 8
+
     def _calc(obt_tile: Int) {imm}:
         var obt = obt_tile * LOOP_UNROLL
         for o in range(OC):
             var wrow: FloatPtr = weight.unsafe_offset(o * C)
             # we'll keep LOOP_UNROLL many results in registers,
-            # each as SIMD_WIDTH-wide partial sums
-            var result = Array[SIMD[dtype, SIMD_WIDTH], LOOP_UNROLL](
-                fill=SIMD[dtype, SIMD_WIDTH](0)
+            # each as SUM_WIDTH-wide partial sums
+            var result = Array[SIMD[dtype, SUM_WIDTH], LOOP_UNROLL](
+                fill=SIMD[dtype, SUM_WIDTH](0)
             )
             # inner loops. Because we do LOOP_UNROLL steps of inner bt, we can cache
             # the value of weight[i + o * C] and reuse it.
             var i = 0
-            while i + SIMD_WIDTH <= C:
-                var w = wrow.unsafe_load[width=SIMD_WIDTH](i)
-                for ibt in range(LOOP_UNROLL):
+            while i + SUM_WIDTH <= C:
+                var w = wrow.unsafe_load[width=SUM_WIDTH](i)
+                # unrolled at compile time, so each result[ibt] can stay in a register
+                comptime for ibt in range(LOOP_UNROLL):
                     var bt = obt + ibt
-                    result[ibt] += inp.unsafe_load[width=SIMD_WIDTH](bt * C + i) * w
-                i += SIMD_WIDTH
+                    result[ibt] += inp.unsafe_load[width=SUM_WIDTH](bt * C + i) * w
+                i += SUM_WIDTH
             # write back results to main memory, with the bias (if it exists)
             # and the elements left over at the end of the row
             for ibt in range(LOOP_UNROLL):
