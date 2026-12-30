@@ -1,5 +1,7 @@
 # Changelog
 
+- 2026.12.30
+  - Update to Mojo 1.3.0 (`max` 26.8.0; `@parameter` closures → `{imm}` capture lists, `parallelize[f](n)` → `parallelize(f, n)`, `InlineArray` → `Array`, `file.close()` → `file^.close()`, `MIN_FINITE` → `min_finite`; in the variants `layout.tile_layout` → `layout.layout`, `ImmutAnyOrigin` → `ImmAnyOrigin`)
 - 2026.08.13
   - Update to Mojo 1.0.0 (`max` 26.5.0 added as a dependency for `parallelize`, `UnsafePointer` → `Pointer`, `unsafe_` prefixes on load/store/offset/alloc/free/memcpy/memset_zero/bitcast, `p[i]` → `p[unsafe_offset=i]`, `__del__` → `__deinit__`)
   - Fixed a use-after-free in `read_to_dtype_pointer`: `unsafe_ptr()` does not extend the byte buffer's lifetime, so ASAP destruction freed it mid-copy

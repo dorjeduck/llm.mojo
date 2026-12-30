@@ -1,4 +1,4 @@
-from std.collections import InlineArray
+from std.collections import Array
 from std.time import perf_counter_ns
 from std.sys.info import size_of
 from std.memory import (
@@ -136,7 +136,7 @@ def main() raises:
         expected_grads_memory, state_file, model.num_parameters
     )
 
-    state_file.close()
+    state_file^.close()
 
     # overall OK signal for the test
     var allok: Bool = True
@@ -198,7 +198,7 @@ def main() raises:
                 print("LOSS OK:", model.mean_loss, expected_loss[unsafe_offset=0])
 
             # finally check all the gradients
-            var gradoks = InlineArray[Bool, 16](fill=False)
+            var gradoks = Array[Bool, 16](fill=False)
 
             gradoks[0] = check_tensor(
                 grads.wte, expected_grads.wte, V * C, "dwte"

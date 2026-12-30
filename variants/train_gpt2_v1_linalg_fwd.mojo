@@ -1,10 +1,9 @@
 from std.algorithm import vectorize
 from max.algorithm import parallelize
-from std.collections import InlineArray
+from std.collections import Array
 from std.math import sqrt, exp, tanh, cosh, log
 from std.memory import (
     Pointer,
-    memset,
     unsafe_memset_zero,
     unsafe_memcpy,
 )
@@ -14,7 +13,7 @@ from std.sys import CompilationTarget
 from std.sys.info import simd_width_of, size_of
 from std.time import perf_counter_ns
 from layout import TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from linalg.matmul import matmul
 
 
@@ -64,8 +63,7 @@ def encoder_forward(
     T: Int,
     C: Int,
 ):
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             # seek to the output position in out[b,t,:]
             var out_bt: FloatPtr = vout.unsafe_offset(b * T * C).unsafe_offset(t * C)
@@ -85,7 +83,7 @@ def encoder_forward(
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def encoder_backward(
@@ -97,8 +95,7 @@ def encoder_backward(
     T: Int,
     C: Int,
 ):
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             var dout_bt: FloatPtr = dout.unsafe_offset(b * T * C).unsafe_offset(t * C)
             var ix = inp[unsafe_offset=b * T + t]
@@ -112,7 +109,7 @@ def encoder_backward(
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def layernorm_forward(
@@ -128,8 +125,7 @@ def layernorm_forward(
 ):
     var eps: FLOAT = 1e-5
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             # seek to the input position inp[b,t,:]
             var x: FloatPtr = inp.unsafe_offset(b * T * C).unsafe_offset(t * C)
@@ -174,7 +170,7 @@ def layernorm_forward(
             mean[unsafe_offset=b * T + t] = m
             rstd[unsafe_offset=b * T + t] = s
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def layernorm_backward(
@@ -190,8 +186,7 @@ def layernorm_backward(
     T: Int,
     C: Int,
 ):
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             var dout_bt: FloatPtr = dout.unsafe_offset(b * T * C).unsafe_offset(t * C)
             var inp_bt: FloatPtr = inp.unsafe_offset(b * T * C).unsafe_offset(t * C)
@@ -248,7 +243,7 @@ def layernorm_backward(
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op2)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def matmul_forward(
@@ -269,13 +264,13 @@ def matmul_forward(
     var M = B * T
 
     var a = TileTensor(
-        Span[Scalar[dtype], ImmutAnyOrigin](
+        Span[Scalar[dtype], ImmAnyOrigin](
             unsafe_ptr=inp.as_imm().as_unsafe_any_origin(), length=M * C
         ),
         row_major(M, C),
     )
     var w = TileTensor(
-        Span[Scalar[dtype], ImmutAnyOrigin](
+        Span[Scalar[dtype], ImmAnyOrigin](
             unsafe_ptr=weight.as_imm().as_unsafe_any_origin(), length=OC * C
         ),
         row_major(OC, C),
@@ -291,8 +286,7 @@ def matmul_forward(
     if bias:
         var bias_ptr = bias.value()
 
-        @parameter
-        def _add_bias(b: Int):
+        def _add_bias(b: Int) {imm}:
             for t in range(T):
                 var out_bt: FloatPtr = vout.unsafe_offset(b * T * OC).unsafe_offset(t * OC)
 
@@ -305,7 +299,7 @@ def matmul_forward(
 
                 vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](OC, _op)
 
-        parallelize[_add_bias](B)
+        parallelize(_add_bias, B)
 
 
 def matmul_backward(
@@ -327,8 +321,7 @@ def matmul_backward(
     # backward into inp first, parallelize over B,T
     # pragma omp parallel for collapse(2)
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             var dout_bt: FloatPtr = (
                 dout.unsafe_offset(b * T * OC).unsafe_offset(t * OC)
@@ -347,12 +340,11 @@ def matmul_backward(
 
                 vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
     # backward into weight/bias, parallelize over output channels OC
     # pragma omp parallel for
 
-    @parameter
-    def _calc2(o: Int):
+    def _calc2(o: Int) {imm}:
         for b in range(B):
             for t in range(T):
                 var dout_bt: FloatPtr = (
@@ -375,7 +367,7 @@ def matmul_backward(
 
                 vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](C, _op)
 
-    parallelize[_calc2](OC)
+    parallelize(_calc2, OC)
 
 
 def attention_forward(
@@ -396,8 +388,7 @@ def attention_forward(
     var scale: FLOAT = FLOAT(1.0) / sqrt(FLOAT(hs))
 
     # pragma omp parallel for collapse(3)
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         # for b in range(B):
         for t in range(T):
             for h in range(NH):
@@ -412,7 +403,7 @@ def attention_forward(
                 )
 
                 # pass 1: calculate query dot key and maxval
-                var maxval: FLOAT = FLOAT.MIN_FINITE
+                var maxval: FLOAT = FLOAT.min_finite
 
                 for t2 in range(t + 1):
                     var key_t2: FloatPtr = (
@@ -483,7 +474,7 @@ def attention_forward(
 
                     vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](hs, _op4)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def attention_backward(
@@ -505,8 +496,7 @@ def attention_backward(
     var hs: Int = C // NH  # head size
     var scale: FLOAT = FLOAT(1.0) / sqrt(FLOAT(hs))
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             for h in range(NH):
                 var att_bth: FloatPtr = (
@@ -602,7 +592,7 @@ def attention_backward(
 
                     vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](hs, _op2)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def gelu_forward(
@@ -614,8 +604,7 @@ def gelu_forward(
 
     var num_vectorize = N // NUM_PARALLELIZE
 
-    @parameter
-    def _calc(ip: Int):
+    def _calc(ip: Int) {imm}:
         def _op[width: Int](_iv: Int) {ip, num_vectorize, inp, s, vout}:
             var iv = ip * num_vectorize + _iv
 
@@ -625,7 +614,7 @@ def gelu_forward(
 
         vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](num_vectorize, _op)
 
-    parallelize[_calc](NUM_PARALLELIZE)
+    parallelize(_calc, NUM_PARALLELIZE)
 
 
 def gelu_backward(
@@ -637,8 +626,7 @@ def gelu_backward(
     var s: FLOAT = sqrt(2.0 / M_PI)
     var num_vectorize = N // NUM_PARALLELIZE
 
-    @parameter
-    def _calc(ip: Int):
+    def _calc(ip: Int) {imm}:
         def _op[width: Int](_iv: Int) {ip, num_vectorize, inp, s, dinp, dout}:
             var iv = ip * num_vectorize + _iv
 
@@ -659,7 +647,7 @@ def gelu_backward(
 
         vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](num_vectorize, _op)
 
-    parallelize[_calc](NUM_PARALLELIZE)
+    parallelize(_calc, NUM_PARALLELIZE)
 
 
 def residual_forward(
@@ -670,8 +658,7 @@ def residual_forward(
 ):
     var num_vectorize = N // NUM_PARALLELIZE
 
-    @parameter
-    def _calc(ip: Int):
+    def _calc(ip: Int) {imm}:
         def _op[width: Int](_iv: Int) {ip, num_vectorize, vout, inp1, inp2}:
             var iv = ip * num_vectorize + _iv
             vout.unsafe_store(
@@ -680,7 +667,7 @@ def residual_forward(
 
         vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](num_vectorize, _op)
 
-    parallelize[_calc](NUM_PARALLELIZE)
+    parallelize(_calc, NUM_PARALLELIZE)
 
 
 def residual_backward(
@@ -691,8 +678,7 @@ def residual_backward(
 ):
     var num_vectorize = N // NUM_PARALLELIZE
 
-    @parameter
-    def _calc(ip: Int):
+    def _calc(ip: Int) {imm}:
         def _op[width: Int](_iv: Int) {ip, num_vectorize, dinp1, dinp2, dout}:
             var iv = ip * num_vectorize + _iv
 
@@ -705,7 +691,7 @@ def residual_backward(
 
         vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](num_vectorize, _op)
 
-    parallelize[_calc](NUM_PARALLELIZE)
+    parallelize(_calc, NUM_PARALLELIZE)
 
 
 def softmax_forward(
@@ -721,8 +707,7 @@ def softmax_forward(
     # Vp is the padded vocab size (for efficiency), V is the "real" vocab size
     # example: Vp is 50304 and V is 50257
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         # for b in range(B):
         for t in range(T):
             # probs <- softmax(logits)
@@ -733,7 +718,7 @@ def softmax_forward(
                 probs.unsafe_offset(b * T * Vp).unsafe_offset(t * Vp)
             )
 
-            var maxval: FLOAT = FLOAT.MIN_FINITE
+            var maxval: FLOAT = FLOAT.min_finite
             for i in range(V):
                 if logits_bt[unsafe_offset=i] > maxval:
                     maxval = logits_bt[unsafe_offset=i]
@@ -760,7 +745,7 @@ def softmax_forward(
 
             unsafe_memset_zero(probs_bt.unsafe_offset(V), Vp - V)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def crossentropy_forward(
@@ -775,8 +760,7 @@ def crossentropy_forward(
     # input: probs are (B,T,Vp) of the probabilities
     # input: targets is (B,T) of integers giving the correct index in logits
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):  # todo
             # loss = -log(probs[target])
             var probs_bt: FloatPtr = (
@@ -785,7 +769,7 @@ def crossentropy_forward(
             var ix = targets[unsafe_offset=b * T + t]
             losses[unsafe_offset=b * T + t] = -log(probs_bt.unsafe_load(ix))
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 def crossentropy_softmax_backward(
@@ -800,8 +784,7 @@ def crossentropy_softmax_backward(
 ):
     # backwards through both softmax and crossentropy
 
-    @parameter
-    def _calc(b: Int):
+    def _calc(b: Int) {imm}:
         for t in range(T):
             var dlogits_bt: FloatPtr = (
                 dlogits.unsafe_offset(b * T * Vp).unsafe_offset(t * Vp)
@@ -824,7 +807,7 @@ def crossentropy_softmax_backward(
             if ix >= 0 and ix < INT(V):
                 dlogits_bt.unsafe_store(ix, dlogits_bt.unsafe_load(ix) - dloss)
 
-    parallelize[_calc](B)
+    parallelize(_calc, B)
 
 
 # ----------------------------------------------------------------------------
@@ -857,7 +840,7 @@ struct ParameterTensors(Copyable, Movable):
 
     def __init__(
         out self,
-        param_sizes: InlineArray[Int, NUM_PARAMETER_TENSORS],
+        param_sizes: Array[Int, NUM_PARAMETER_TENSORS],
     ):
         var num_parameters: Int = 0
 
@@ -934,7 +917,7 @@ struct ActivationTensors(Copyable, Movable):
 
     def __init__(
         out self,
-        act_sizes: InlineArray[Int, NUM_ACTIVATION_TENSORS],
+        act_sizes: Array[Int, NUM_ACTIVATION_TENSORS],
     ):
         var num_activations: Int = 0
 
@@ -1007,7 +990,7 @@ struct GPT2:
     var config: GPT2Config
     # the weights of the model, and their sizes
     var params: ParameterTensors
-    var param_sizes: InlineArray[Int, NUM_PARAMETER_TENSORS]
+    var param_sizes: Array[Int, NUM_PARAMETER_TENSORS]
     var params_memory: FloatPtr
     var num_parameters: Int
     # gradients of the weights (lazily allocated in backward)
@@ -1017,7 +1000,7 @@ struct GPT2:
     var v_memory: Optional[FloatPtr]
     # the activations of the model, and their sizes (lazily allocated in forward)
     var acts: Optional[ActivationTensors]
-    var act_sizes: InlineArray[Int, NUM_ACTIVATION_TENSORS]
+    var act_sizes: Array[Int, NUM_ACTIVATION_TENSORS]
     var num_activations: Int
     # gradients of the activations (lazily allocated in backward)
     var grads_acts: Optional[ActivationTensors]
@@ -1032,11 +1015,11 @@ struct GPT2:
     def __init__(out self, checkpoint_path: String) raises:
         self.checkpoint_path = checkpoint_path
 
-        self.param_sizes = InlineArray[Int, NUM_PARAMETER_TENSORS](fill=0)
-        self.act_sizes = InlineArray[Int, NUM_ACTIVATION_TENSORS](fill=0)
+        self.param_sizes = Array[Int, NUM_PARAMETER_TENSORS](fill=0)
+        self.act_sizes = Array[Int, NUM_ACTIVATION_TENSORS](fill=0)
 
         var model_file = open(checkpoint_path, "r")
-        var model_header = InlineArray[Int32, 256](fill=0)
+        var model_header = Array[Int32, 256](fill=0)
 
         read_to_buf(model_header, model_file)
 
@@ -1094,7 +1077,7 @@ struct GPT2:
         read_to_dtype_pointer[DType.float32](
             self.params_memory, model_file, num_parameters
         )
-        model_file.close()
+        model_file^.close()
 
         # other inits (lazily allocated later)
         self.acts = None
@@ -1643,8 +1626,7 @@ struct GPT2:
 
         var num_vectorize = self.num_parameters // NUM_PARALLELIZE
 
-        @parameter
-        def _calc(ip: Int):
+        def _calc(ip: Int) {imm}:
             def _op[width: Int](_iv: Int) {ip, num_vectorize, params_memory, grads_memory, m_memory, v_memory, learning_rate, beta1, beta2, eps, weight_decay, t}:
                 var iv = ip * num_vectorize + _iv
                 var param = params_memory.unsafe_load[width=width](iv)
@@ -1676,7 +1658,7 @@ struct GPT2:
 
             vectorize[SIMD_WIDTH, unroll_factor=UNROLL_FACTOR](num_vectorize, _op)
 
-        parallelize[_calc](NUM_PARALLELIZE)
+        parallelize(_calc, NUM_PARALLELIZE)
 
 
     def __deinit__(deinit self):
@@ -1714,7 +1696,7 @@ struct DataLoader[B: Int, T: Int]:
     var file_size: Int
     var current_position: Int
     # output memory
-    var batch: InlineArray[Scalar[dtype_int], Self.B * Self.T + 1]
+    var batch: Array[Scalar[dtype_int], Self.B * Self.T + 1]
     var inputs: IntPtr
     var targets: IntPtr
     # convenience variables
@@ -1736,7 +1718,7 @@ struct DataLoader[B: Int, T: Int]:
         self.current_position = 0  # start at the beginning
 
         # allocate space for B*T + 1 integers to store the inputs and targets
-        self.batch = InlineArray[Scalar[dtype_int], Self.B * Self.T + 1](fill=0)
+        self.batch = Array[Scalar[dtype_int], Self.B * Self.T + 1](fill=0)
         self.inputs = self.batch.unsafe_ptr().unsafe_origin_cast[
             MutUntrackedOrigin
         ]()
@@ -1765,7 +1747,7 @@ struct DataLoader[B: Int, T: Int]:
         self.current_position += Self.B * Self.T * SIZEOF_INT
 
     # no explicit free needed: the FileHandle closes itself on destruction
-    # and the batch InlineArray lives inline in the struct
+    # and the batch Array lives inline in the struct
 
 
 # ----------------------------------------------------------------------------
@@ -1825,7 +1807,7 @@ struct Tokenizer:
             self.init_ok = 0
             return
 
-        var header = InlineArray[Int32, 256](fill=0)
+        var header = Array[Int32, 256](fill=0)
         _ = file.read(header)
 
         if header[0] != 20240328:
@@ -1843,7 +1825,7 @@ struct Tokenizer:
             else:
                 self.token_table.append("")
 
-        file.close()
+        file^.close()
         self.init_ok = 1
 
     def decode(self, token_id: Int) -> String:
@@ -1878,7 +1860,7 @@ struct Tokenizer:
 
 def read_to_buf[
     T: DType, n: Int
-](mut buf: InlineArray[Scalar[T], n], file_handle: FileHandle) raises -> None:
+](mut buf: Array[Scalar[T], n], file_handle: FileHandle) raises -> None:
     _ = file_handle.read(buf)
 
 
@@ -1919,7 +1901,7 @@ def main() raises:
 
     try:
         var file = open(tiny_shakespeare_train, "r")
-        file.close()
+        file^.close()
     except:
         # both in one go ...
         train_tokens = tiny_stories_train

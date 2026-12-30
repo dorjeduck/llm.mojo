@@ -4,7 +4,7 @@ This project is a port of Andrej Karpathy's [llm.c](https://github.com/karpathy/
 
 **Notes:**
 
-- llm.mojo requires **Mojo 1.0** (pinned to Mojo 1.0.0 and `max` 26.5.0 in `pixi.toml`).
+- llm.mojo requires **Mojo 1.3** (pinned to Mojo 1.3.0 and `max` 26.8.0 in `pixi.toml`).
 - llm.mojo is a port of an earlier (2024) version of llm.c ([train_gpt2.c @ 2d43e5b](https://github.com/karpathy/llm.c/blob/2d43e5b/train_gpt2.c)), not the current upstream. llm.c has since optimized its CPU matmul (register tiling in `matmul_forward`).
 
 ## Prerequisite
